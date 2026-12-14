@@ -1,8 +1,8 @@
 """
 Review stream simulator: pretends to be the app sending reviews live.
 
-Each review becomes one event (a small JSON message) with a city, source and
-timestamp added. In Version 1 the events go to a JSONL file or the screen.
+Each real Play Store review becomes one event (a small JSON message). The Play
+Store doesn't share the reviewer's city, so we add a city and a source. In Version 1 the events go to a JSONL file or the screen.
 In Version 2 we only change `send()` to push them to Kafka; nothing else changes.
 
 Examples:
@@ -42,9 +42,11 @@ def make_event(row, spike_city: str | None) -> dict:
         "review_id": row.review_id,
         "text": row.text,
         "stars": int(row.stars),
+        "app": row.app,
         "city": city,
         "source": pick(SOURCES),
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "posted_at": pd.Timestamp(row.posted_at).isoformat(),  # when the user wrote it
+        "created_at": datetime.now(timezone.utc).isoformat(),   # when our stream sent it
     }
 
 

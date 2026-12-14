@@ -1,49 +1,93 @@
 """
-Step 1: download real reviews and save a sample locally.
+Step 1: download real Indian app reviews from the Google Play Store.
 
-We use the public Yelp review dataset on Hugging Face (650k reviews, text + stars).
-It has no city, source or timestamp, so the simulator adds those later
-(that's normal: real projects often enrich data before using it).
+We fetch recent public reviews of Indian food-delivery and quick-commerce apps.
+They include real complaints (late delivery, refunds, cold food, app bugs)
+and plenty of Hinglish, which the pipeline will have to handle.
 
-Run:  python scripts/download_data.py --n 100000
+We keep only what the pipeline needs. Reviewer names and profile pictures are
+dropped on purpose: personal data we don't need is personal data we don't store.
+
+Run:   python scripts/download_data.py --per-app 20000
 Output: data/reviews.parquet
 """
 import argparse
+import time
 from pathlib import Path
 
 import pandas as pd
-from datasets import load_dataset
+from google_play_scraper import Sort, reviews
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
+# Play Store app IDs (the id=... part of the app's Play Store URL).
+APPS = {
+    "Swiggy": "in.swiggy.android",
+    "Zomato": "com.application.zomato",
+    "Blinkit": "com.grofers.customerapp",
+    "Zepto": "com.zeptoconsumerapp",
+}
 
-def main(n: int, seed: int) -> None:
-    print("Downloading Yelp reviews from Hugging Face (first run takes a few minutes)...")
-    ds = load_dataset("Yelp/yelp_review_full", split="train")
+BATCH = 200  # the Play Store returns at most about 200 reviews per request
 
-    # Take a random sample so everything stays fast on a laptop.
-    ds = ds.shuffle(seed=seed).select(range(min(n, len(ds))))
-    df = ds.to_pandas()
 
-    # The dataset stores stars as label 0-4; convert to 1-5.
-    df["stars"] = df["label"] + 1
-    df = df.drop(columns=["label"])
+def fetch_app(app_name: str, app_id: str, limit: int) -> list[dict]:
+    rows, token = [], None
+    while len(rows) < limit:
+        batch, token = reviews(
+            app_id,
+            lang="en",          # English + Hinglish reviews
+            country="in",       # Indian Play Store
+            sort=Sort.NEWEST,
+            count=min(BATCH, limit - len(rows)),
+            continuation_token=token,
+        )
+        if not batch:
+            break
+        for r in batch:
+            rows.append({
+                "play_review_id": r["reviewId"],
+                "app": app_name,
+                "text": r["content"],
+                "stars": r["score"],
+                "posted_at": r["at"],
+                "thumbs_up": r["thumbsUpCount"],
+            })
+        print(f"  {app_name}: {len(rows):,} reviews", end="\r")
+        if token is None:
+            break
+        time.sleep(0.5)  # be polite to the server
+    print()
+    return rows
 
-    # Give every review a stable ID. Useful later for de-duplication.
+
+def main(per_app: int) -> None:
+    all_rows = []
+    for name, app_id in APPS.items():
+        print(f"Fetching {name} ({app_id})...")
+        try:
+            all_rows += fetch_app(name, app_id, per_app)
+        except Exception as e:  # one app failing shouldn't stop the others
+            print(f"  Skipped {name}: {e}")
+
+    df = pd.DataFrame(all_rows)
+    df = df.dropna(subset=["text"])
+    df["text"] = df["text"].str.strip()
+    df = df[df["text"] != ""]
+    df = df.drop_duplicates(subset="play_review_id")
+
+    # Our own stable ID, separate from the Play Store's.
     df.insert(0, "review_id", [f"r{i:07d}" for i in range(len(df))])
-
-    # Clean up the text: Yelp stores newlines as the two characters "\n".
-    df["text"] = df["text"].str.replace(r"\\n", " ", regex=True).str.strip()
 
     DATA_DIR.mkdir(exist_ok=True)
     out = DATA_DIR / "reviews.parquet"
     df.to_parquet(out, index=False)
-    print(f"Saved {len(df):,} reviews to {out}")
+    print(f"\nSaved {len(df):,} reviews to {out}")
+    print(df["app"].value_counts().to_string())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--n", type=int, default=100_000, help="how many reviews to keep")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--per-app", type=int, default=20_000, help="reviews to fetch per app")
     args = parser.parse_args()
-    main(args.n, args.seed)
+    main(args.per_app)

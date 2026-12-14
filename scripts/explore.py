@@ -13,6 +13,14 @@ df = pd.read_parquet(DATA)
 
 print(f"Rows: {len(df):,}\n")
 
+print("Reviews per app:")
+print(df["app"].value_counts().to_string(), "\n")
+
+print("Date range:", df["posted_at"].min(), "to", df["posted_at"].max(), "\n")
+
+print("Average stars per app:")
+print(df.groupby("app")["stars"].mean().round(2).to_string(), "\n")
+
 print("Star distribution (% of reviews):")
 print((df["stars"].value_counts(normalize=True).sort_index() * 100).round(1), "\n")
 
